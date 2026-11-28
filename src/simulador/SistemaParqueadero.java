@@ -2,48 +2,95 @@ package simulador;
 
 public class SistemaParqueadero {
 
+    // Parámetros del parqueadero (80 celdas en total: 4 zonas x 20 celdas)
+    private static final int CELDAS_POR_ZONA = 20;
+    private static final String[] ZONAS = {"A", "B", "C", "D"};
+
+    private static final int INTERVALO_MEDICION_SEG = 2;
+    private static final int TIEMPO_RESERVA_INICIAL_SEG = 10;
+    private static final int TIEMPO_RESERVA_MINIMO_SEG = 5;
+    private static final int TIEMPO_RESERVA_MAXIMO_SEG = 20;
+
+    private static final int DURACION_SEG = 360;     // 2 ciclos de demanda de 180 s
+    private static final long SEMILLA_VIVO = 42L;
+    private static final int CORRIDAS_COMPARACION = 10;
+
+    /**
+     * Uso:
+     *   (sin argumentos)  -> simulación en vivo con asignación DINAMICA
+     *   fija              -> simulación en vivo con asignación FIJA
+     *   comparar          -> corre varias simulaciones rápidas (sin esperas) FIJA vs DINAMICA
+     */
     public static void main(String[] args) {
-        // Parámetros iniciales del parqueadero (80 celdas en total: 4 zonas x 20 celdas)
-        int celdasPorZona = 20;
-        String[] zonas = {"A", "B", "C", "D"};
+        String modo = args.length > 0 ? args[0].toLowerCase() : "";
 
-        int intervaloMedicionSeg = 2;
-        int tiempoReservaInicialSeg = 8;
-        int tiempoReservaMinimoSeg = 4;
-        int tiempoReservaMaximoSeg = 15;
-        boolean asignacionDinamicaInicial = true;
+        if (modo.equals("comparar")) {
+            compararModos();
+            return;
+        }
 
-        Parqueadero parqueadero = new Parqueadero("Parqueadero-Central", celdasPorZona, zonas);
+        boolean dinamica = !modo.equals("fija");
+        System.out.println("=== SIMULADOR DE GESTION DE PARQUEADERO (TGS) ===");
+        System.out.printf("Duracion: %d s | Intervalo de medicion: %d s | Asignacion: %s%n",
+                DURACION_SEG, INTERVALO_MEDICION_SEG, dinamica ? "DINAMICA" : "FIJA");
+
+        Resumen resumen = new Resumen();
+        ejecutar(dinamica, SEMILLA_VIVO, true, resumen);
+        System.out.println("\n[SISTEMA] Simulacion finalizada.");
+        resumen.imprimir(dinamica ? "DINAMICA" : "FIJA");
+    }
+
+    private static void compararModos() {
+        System.out.printf("=== COMPARACION FIJA vs DINAMICA (%d corridas de %d s, semillas 1..%d) ===%n",
+                CORRIDAS_COMPARACION, DURACION_SEG, CORRIDAS_COMPARACION);
+
+        Resumen fija = new Resumen();
+        Resumen dinamica = new Resumen();
+        for (long semilla = 1; semilla <= CORRIDAS_COMPARACION; semilla++) {
+            ejecutar(false, semilla, false, fija);
+            ejecutar(true, semilla, false, dinamica);
+        }
+        fija.imprimir("FIJA");
+        dinamica.imprimir("DINAMICA");
+    }
+
+    /** Corre una simulación completa y acumula las métricas en el resumen recibido. */
+    private static void ejecutar(boolean dinamica, long semilla, boolean enVivo, Resumen resumen) {
+        Parqueadero parqueadero = new Parqueadero("Parqueadero-Central", CELDAS_POR_ZONA, ZONAS);
         SensorParqueo sensor = new SensorParqueo(parqueadero);
         ControladorParqueo controlador = new ControladorParqueo(
-                tiempoReservaInicialSeg,
-                tiempoReservaMinimoSeg,
-                tiempoReservaMaximoSeg,
-                asignacionDinamicaInicial
+                TIEMPO_RESERVA_INICIAL_SEG,
+                TIEMPO_RESERVA_MINIMO_SEG,
+                TIEMPO_RESERVA_MAXIMO_SEG,
+                dinamica
         );
-        EntornoParqueo entorno = new EntornoParqueo(parqueadero, controlador);
+        EntornoParqueo entorno = new EntornoParqueo(parqueadero, controlador, semilla);
 
-        int segundosTranscurridos = 0;
+        resumen.corridas++;
 
-        System.out.println("=== SIMULADOR DE GESTION DE PARQUEADERO (TGS) ===");
-        System.out.printf("Capacidad total: %d celdas | Intervalo de medicion: %d s%n",
-                parqueadero.getCapacidadTotal(), intervaloMedicionSeg);
+        if (enVivo) {
+            System.out.printf("Capacidad total: %d celdas%n", parqueadero.getCapacidadTotal());
+        }
 
-        while (true) {
-            try {
-                Thread.sleep(1000L);
-                segundosTranscurridos++;
-
-                entorno.actualizarUnSegundo();
-
-                if (segundosTranscurridos % intervaloMedicionSeg == 0) {
-                    MedicionParqueo medicion = sensor.tomarMedicion(intervaloMedicionSeg);
-                    controlador.analizarYControlar(medicion);
-                    imprimirReporte(segundosTranscurridos, parqueadero, medicion, controlador);
+        for (int segundo = 1; segundo <= DURACION_SEG; segundo++) {
+            if (enVivo) {
+                try {
+                    Thread.sleep(1000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
                 }
-            } catch (InterruptedException e) {
-                System.out.println("\n[SISTEMA] Simulacion finalizada.");
-                break;
+            }
+
+            entorno.actualizarUnSegundo();
+
+            if (segundo % INTERVALO_MEDICION_SEG == 0) {
+                MedicionParqueo medicion = sensor.tomarMedicion(INTERVALO_MEDICION_SEG);
+                controlador.analizarYControlar(medicion);
+                resumen.acumular(medicion);
+                if (enVivo) {
+                    imprimirReporte(segundo, parqueadero, entorno, medicion, controlador);
+                }
             }
         }
     }
@@ -51,14 +98,16 @@ public class SistemaParqueadero {
     private static void imprimirReporte(
             int segundoActual,
             Parqueadero parqueadero,
+            EntornoParqueo entorno,
             MedicionParqueo medicion,
             ControladorParqueo controlador) {
 
         System.out.println("\n------------------------------------------------------------");
-        System.out.printf("Tiempo simulado: %d s | Modo asignacion: %s | Limite reserva: %d s%n",
+        System.out.printf("Tiempo simulado: %d s | Modo asignacion: %s | Limite reserva: %d s | Demanda: %.1f veh/s%n",
                 segundoActual,
                 controlador.isAsignacionDinamicaActiva() ? "DINAMICA" : "FIJA",
-                controlador.getTiempoLimiteReservaActualSeg());
+                controlador.getTiempoLimiteReservaActualSeg(),
+                entorno.getTasaLlegadasActual());
 
         System.out.printf("Celdas: %d libres | %d reservadas | %d ocupadas (Total: %d) | Ocupacion: %.1f%%%n",
                 medicion.getCeldasLibres(),
@@ -67,13 +116,17 @@ public class SistemaParqueadero {
                 medicion.getCapacidadTotal(),
                 controlador.getPorcentajeOcupacion());
 
-        System.out.printf("Ventana: llegadas=%d | reservas=%d | confirmadas=%d | vencidas=%d | salidas=%d | discrepancias=%d%n",
+        System.out.printf("Ventana: llegadas=%d | reservas=%d | confirmadas=%d | vencidas=%d | salidas=%d | rechazados=%d%n",
                 medicion.getLlegadasEnVentana(),
                 medicion.getReservasCreadasEnVentana(),
                 medicion.getOcupacionesConfirmadasEnVentana(),
                 medicion.getReservasVencidasEnVentana(),
                 medicion.getSalidasEnVentana(),
-                medicion.getDiscrepanciasEnVentana());
+                medicion.getRechazadosEnVentana());
+
+        System.out.printf("Discrepancias: detectadas=%d | NO detectadas=%d%n",
+                medicion.getDiscrepanciasEnVentana(),
+                medicion.getDiscrepanciasNoDetectadasEnVentana());
 
         System.out.printf("Flujo entrada: %.1f veh/h | Flujo salida: %.1f veh/h | Busqueda prom: %.1f s%n",
                 controlador.getFlujoEntradaPorHora(),
@@ -104,5 +157,51 @@ public class SistemaParqueadero {
             System.out.print("ninguna");
         }
         System.out.println();
+    }
+
+    /** Acumula las mediciones de una o varias corridas para mostrar un resumen final. */
+    private static class Resumen {
+        int corridas;
+        int ventanas;
+        double sumaOcupacion;
+        double ocupacionMaxima;
+        long llegadas;
+        long confirmadas;
+        long vencidas;
+        long salidas;
+        long rechazados;
+        long discrepancias;
+        long noDetectadas;
+        double sumaBusquedaPonderada;
+
+        void acumular(MedicionParqueo m) {
+            ventanas++;
+            sumaOcupacion += m.getPorcentajeOcupacion();
+            ocupacionMaxima = Math.max(ocupacionMaxima, m.getPorcentajeOcupacion());
+            llegadas += m.getLlegadasEnVentana();
+            confirmadas += m.getOcupacionesConfirmadasEnVentana();
+            vencidas += m.getReservasVencidasEnVentana();
+            salidas += m.getSalidasEnVentana();
+            rechazados += m.getRechazadosEnVentana();
+            discrepancias += m.getDiscrepanciasEnVentana();
+            noDetectadas += m.getDiscrepanciasNoDetectadasEnVentana();
+            sumaBusquedaPonderada += m.getTiempoPromedioBusquedaSeg() * m.getOcupacionesConfirmadasEnVentana();
+        }
+
+        void imprimir(String etiqueta) {
+            int n = Math.max(1, corridas);
+            double ocupacionPromedio = ventanas == 0 ? 0.0 : sumaOcupacion / ventanas;
+            double busquedaPromedio = confirmadas == 0 ? 0.0 : sumaBusquedaPonderada / confirmadas;
+
+            System.out.printf("%n--- RESUMEN [%s] (promedio por corrida) ---%n", etiqueta);
+            System.out.printf("Ocupacion promedio: %.1f%% | Ocupacion maxima: %.1f%%%n", ocupacionPromedio, ocupacionMaxima);
+            System.out.printf("Llegadas: %.1f | Confirmadas: %.1f | Salidas: %.1f%n",
+                    (double) llegadas / n, (double) confirmadas / n, (double) salidas / n);
+            System.out.printf("Rechazados (lleno): %.1f | Reservas vencidas: %.1f%n",
+                    (double) rechazados / n, (double) vencidas / n);
+            System.out.printf("Tiempo de busqueda promedio: %.2f s%n", busquedaPromedio);
+            System.out.printf("Discrepancias detectadas: %.1f | NO detectadas (camara caida): %.1f%n",
+                    (double) discrepancias / n, (double) noDetectadas / n);
+        }
     }
 }

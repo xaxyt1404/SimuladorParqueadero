@@ -11,6 +11,8 @@ public class MedicionParqueo {
     private final int ocupacionesConfirmadasEnVentana;
     private final int salidasEnVentana;
     private final int discrepanciasEnVentana;
+    private final int discrepanciasNoDetectadasEnVentana;
+    private final int rechazadosEnVentana;
     private final double porcentajeOcupacion;
     private final double tiempoPromedioBusquedaSeg;
     private final double segundosObservacion;
@@ -26,6 +28,8 @@ public class MedicionParqueo {
             int ocupacionesConfirmadasEnVentana,
             int salidasEnVentana,
             int discrepanciasEnVentana,
+            int discrepanciasNoDetectadasEnVentana,
+            int rechazadosEnVentana,
             double porcentajeOcupacion,
             double tiempoPromedioBusquedaSeg,
             double segundosObservacion) {
@@ -39,6 +43,8 @@ public class MedicionParqueo {
         this.ocupacionesConfirmadasEnVentana = ocupacionesConfirmadasEnVentana;
         this.salidasEnVentana = salidasEnVentana;
         this.discrepanciasEnVentana = discrepanciasEnVentana;
+        this.discrepanciasNoDetectadasEnVentana = discrepanciasNoDetectadasEnVentana;
+        this.rechazadosEnVentana = rechazadosEnVentana;
         this.porcentajeOcupacion = porcentajeOcupacion;
         this.tiempoPromedioBusquedaSeg = tiempoPromedioBusquedaSeg;
         this.segundosObservacion = segundosObservacion;
@@ -54,6 +60,8 @@ public class MedicionParqueo {
     public int getOcupacionesConfirmadasEnVentana() { return ocupacionesConfirmadasEnVentana; }
     public int getSalidasEnVentana() { return salidasEnVentana; }
     public int getDiscrepanciasEnVentana() { return discrepanciasEnVentana; }
+    public int getDiscrepanciasNoDetectadasEnVentana() { return discrepanciasNoDetectadasEnVentana; }
+    public int getRechazadosEnVentana() { return rechazadosEnVentana; }
     public double getPorcentajeOcupacion() { return porcentajeOcupacion; }
     public double getTiempoPromedioBusquedaSeg() { return tiempoPromedioBusquedaSeg; }
     public double getSegundosObservacion() { return segundosObservacion; }

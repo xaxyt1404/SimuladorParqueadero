@@ -2,6 +2,7 @@ package simulador;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,8 @@ public class Parqueadero {
     private int ocupacionesConfirmadasAcumuladas;
     private int salidasAcumuladas;
     private int discrepanciasAcumuladas;
+    private int discrepanciasNoDetectadasAcumuladas;
+    private int rechazadosAcumulados;
     private long sumaSegundosBusqueda;
     private int conteoBusquedas;
 
@@ -49,8 +52,14 @@ public class Parqueadero {
             return null;
         }
 
+        // Asignación dinámica: prioriza la zona menos ocupada (balancea la carga).
+        // Asignación fija: toma la primera celda libre por orden (llena A, luego B, etc.).
         if (asignacionDinamica) {
-            libres.sort(Comparator.comparingDouble((Celda c) -> getOcupacionZona(c.getZona()))
+            Map<String, Double> ocupacionPorZona = new HashMap<>();
+            for (String zona : camarasPorSector.keySet()) {
+                ocupacionPorZona.put(zona, getOcupacionZona(zona));
+            }
+            libres.sort(Comparator.comparingDouble((Celda c) -> ocupacionPorZona.get(c.getZona()))
                     .thenComparing(Celda::getCodigo));
         }
         Celda elegida = libres.get(0);
@@ -63,7 +72,12 @@ public class Parqueadero {
         llegadasAcumuladas++;
     }
 
-    public boolean confirmarOcupacion(Celda celda, String placaLlegada, int permanenciaSegundos, int segundosBusqueda, boolean errorDeteccionSimulado) {
+    /** Vehículo que llegó pero no había ninguna celda libre (indicador de saturación). */
+    public void registrarRechazo() {
+        rechazadosAcumulados++;
+    }
+
+    public boolean confirmarOcupacion(Celda celda, String placaLlegada, int permanenciaSegundos, int segundosBusqueda, boolean errorLecturaSimulado) {
         if (celda == null || celda.getEstado() != EstadoCelda.RESERVADA) {
             return false;
         }
@@ -71,14 +85,19 @@ public class Parqueadero {
         boolean mismaPlaca = celda.getPlacaAsignada() != null && celda.getPlacaAsignada().equalsIgnoreCase(placaLlegada);
         boolean camaraSectorActiva = camarasPorSector.getOrDefault(celda.getZona(), true);
 
-        // Si la cámara del sector está activa, ayuda a detectar si la placa no coincide;
-        // si la cámara del sector está caída o hay error simulado, puede generarse discrepancia.
-        boolean huboDiscrepancia = (!mismaPlaca && camaraSectorActiva) || errorDeteccionSimulado || (!camaraSectorActiva && !mismaPlaca);
+        // Con cámara activa se valida la placa: un desajuste real se detecta, y además
+        // puede haber falsos positivos por error de lectura.
+        // Sin cámara solo hay sensor IoT (presencia): un desajuste real pasa sin ser detectado.
+        boolean discrepanciaDetectada = camaraSectorActiva && (!mismaPlaca || errorLecturaSimulado);
+        boolean discrepanciaNoDetectada = !camaraSectorActiva && !mismaPlaca;
 
         celda.ocupar(placaLlegada, permanenciaSegundos);
         ocupacionesConfirmadasAcumuladas++;
-        if (huboDiscrepancia) {
+        if (discrepanciaDetectada) {
             discrepanciasAcumuladas++;
+        }
+        if (discrepanciaNoDetectada) {
+            discrepanciasNoDetectadasAcumuladas++;
         }
         sumaSegundosBusqueda += Math.max(1, segundosBusqueda);
         conteoBusquedas++;
@@ -173,6 +192,18 @@ public class Parqueadero {
     public int tomarDiscrepancias() {
         int v = discrepanciasAcumuladas;
         discrepanciasAcumuladas = 0;
+        return v;
+    }
+
+    public int tomarDiscrepanciasNoDetectadas() {
+        int v = discrepanciasNoDetectadasAcumuladas;
+        discrepanciasNoDetectadasAcumuladas = 0;
+        return v;
+    }
+
+    public int tomarRechazados() {
+        int v = rechazadosAcumulados;
+        rechazadosAcumulados = 0;
         return v;
     }
 

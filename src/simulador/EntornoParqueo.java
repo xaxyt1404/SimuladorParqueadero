@@ -6,19 +6,36 @@ import java.util.List;
 import java.util.Random;
 
 public class EntornoParqueo {
-    private static class VehiculoEnTransito {
-        final String placa;
-        final Celda celdaAsignada;
-        final int segundosRestantesHastaLlegar;
-        final int permanenciaObjetivoSeg;
-        final int segundosBusquedaEstimados;
 
-        VehiculoEnTransito(String placa, Celda celdaAsignada, int segundosRestantesHastaLlegar, int permanenciaObjetivoSeg, int segundosBusquedaEstimados) {
-            this.placa = placa;
+    // ---- Perfil de demanda (ciclo de 180 s) ----
+    private static final int CICLO_SEG = 180;
+    private static final double TASA_VALLE = 0.5;   // veh/s, segundos 0-59
+    private static final double TASA_PICO = 1.8;    // veh/s, segundos 60-119 (pico de demanda)
+    private static final double TASA_MEDIA = 0.9;   // veh/s, segundos 120-179
+
+    // ---- Perturbaciones ----
+    private static final int CAMARA_CAE_EN_SEG = 75;       // dentro del ciclo
+    private static final int CAMARA_VUELVE_EN_SEG = 135;   // dentro del ciclo
+    private static final double PROB_CONDUCTOR_DEMORADO = 0.10;
+    private static final double PROB_CELDA_EQUIVOCADA = 0.04;
+    private static final double PROB_ERROR_LECTURA = 0.03;
+
+    private static class VehiculoEnTransito {
+        final String placaReserva;
+        final String placaLlegada;
+        final Celda celdaAsignada;
+        final int segundosTrayecto;
+        final int permanenciaObjetivoSeg;
+        int segundosRestantes;
+
+        VehiculoEnTransito(String placaReserva, String placaLlegada, Celda celdaAsignada,
+                           int segundosTrayecto, int permanenciaObjetivoSeg) {
+            this.placaReserva = placaReserva;
+            this.placaLlegada = placaLlegada;
             this.celdaAsignada = celdaAsignada;
-            this.segundosRestantesHastaLlegar = segundosRestantesHastaLlegar;
+            this.segundosTrayecto = segundosTrayecto;
+            this.segundosRestantes = segundosTrayecto;
             this.permanenciaObjetivoSeg = permanenciaObjetivoSeg;
-            this.segundosBusquedaEstimados = segundosBusquedaEstimados;
         }
     }
 
@@ -26,14 +43,32 @@ public class EntornoParqueo {
     private final ControladorParqueo controlador;
     private final Random random;
     private final List<VehiculoEnTransito> enTransito;
+    private final String zonaConCamaraInestable;
     private int contadorPlacas;
+    private int segundoActual;
 
     public EntornoParqueo(Parqueadero parqueadero, ControladorParqueo controlador) {
+        this(parqueadero, controlador, System.nanoTime());
+    }
+
+    public EntornoParqueo(Parqueadero parqueadero, ControladorParqueo controlador, long semilla) {
         this.parqueadero = parqueadero;
         this.controlador = controlador;
-        this.random = new Random();
+        this.random = new Random(semilla);
         this.enTransito = new ArrayList<>();
         this.contadorPlacas = 100;
+        this.segundoActual = 0;
+
+        // La perturbación de cámara se aplica a la segunda zona (o a la primera si solo hay una)
+        String elegida = null;
+        int i = 0;
+        for (String zona : parqueadero.getCamarasPorSector().keySet()) {
+            if (elegida == null || i == 1) {
+                elegida = zona;
+            }
+            i++;
+        }
+        this.zonaConCamaraInestable = elegida;
     }
 
     private String generarPlaca() {
@@ -44,62 +79,103 @@ public class EntornoParqueo {
         return String.format("%c%c%c-%03d", l1, l2, l3, contadorPlacas);
     }
 
+    /** Tasa esperada de llegadas (veh/s) según la fase del ciclo de demanda. */
+    public double getTasaLlegadasActual() {
+        int s = segundoActual % CICLO_SEG;
+        if (s < 60) {
+            return TASA_VALLE;
+        } else if (s < 120) {
+            return TASA_PICO;
+        }
+        return TASA_MEDIA;
+    }
+
+    public int getSegundoActual() {
+        return segundoActual;
+    }
+
+    /** Muestreo de Poisson (algoritmo de Knuth): número de llegadas en 1 segundo. */
+    private int muestrearPoisson(double lambda) {
+        double limite = Math.exp(-lambda);
+        int k = 0;
+        double p = 1.0;
+        do {
+            k++;
+            p *= random.nextDouble();
+        } while (p > limite);
+        return k - 1;
+    }
+
+    private void aplicarPerturbaciones() {
+        int s = segundoActual % CICLO_SEG;
+        boolean camaraCaida = s >= CAMARA_CAE_EN_SEG && s < CAMARA_VUELVE_EN_SEG;
+        parqueadero.setCamaraSectorActiva(zonaConCamaraInestable, !camaraCaida);
+    }
+
+    /** La reserva sigue siendo de este vehículo (la celda pudo vencer y ser reasignada a otro). */
+    private boolean reservaVigente(VehiculoEnTransito v) {
+        return v.celdaAsignada.getEstado() == EstadoCelda.RESERVADA
+                && v.placaReserva.equalsIgnoreCase(v.celdaAsignada.getPlacaAsignada());
+    }
+
     public void actualizarUnSegundo() {
-        // 1. Avanza el reloj de las celdas (vence reservas expiradas y saca vehículos que terminaron su estancia)
+        segundoActual++;
+
+        // 0. Perturbaciones externas (falla/recuperación de cámara)
+        aplicarPerturbaciones();
+
+        // 1. Avanza el reloj de las celdas (vence reservas y libera vehículos que terminaron su estancia)
         parqueadero.avanzarTiempo(controlador.getTiempoLimiteReservaActualSeg());
 
-        // Limpia vehículos en tránsito cuya reserva haya vencido antes de llegar
+        // 2. Mueve los vehículos en tránsito; los que pierden su reserva se descartan,
+        //    y los que completan su trayecto confirman ocupación.
         Iterator<VehiculoEnTransito> it = enTransito.iterator();
         while (it.hasNext()) {
             VehiculoEnTransito v = it.next();
-            if (v.celdaAsignada.getEstado() != EstadoCelda.RESERVADA) {
+            if (!reservaVigente(v)) {
+                it.remove(); // reserva vencida antes de llegar
+                continue;
+            }
+            v.segundosRestantes--;
+            if (v.segundosRestantes <= 0) {
+                boolean errorLectura = random.nextDouble() < PROB_ERROR_LECTURA;
+                parqueadero.confirmarOcupacion(
+                        v.celdaAsignada,
+                        v.placaLlegada,
+                        v.permanenciaObjetivoSeg,
+                        v.segundosTrayecto,
+                        errorLectura
+                );
                 it.remove();
             }
         }
 
-        // 2. Genera llegadas aleatorias por segundo (0 a 2 vehículos)
-        int llegadas = random.nextInt(3);
+        // 3. Nuevas llegadas (Poisson según el perfil de demanda)
+        int llegadas = muestrearPoisson(getTasaLlegadasActual());
         for (int i = 0; i < llegadas; i++) {
             parqueadero.registrarLlegada();
             String placa = generarPlaca();
             Celda asignada = parqueadero.asignarCelda(placa, controlador.isAsignacionDinamicaActiva());
-            if (asignada != null) {
-                int tiempoDesplazamiento = 1 + random.nextInt(3); // 1 a 3 segundos
-                int permanencia = 10 + random.nextInt(21);      // 10 a 30 segundos simulados
-                int segundosBusqueda = 2 + random.nextInt(8);     // 2 a 9 segundos
-                enTransito.add(new VehiculoEnTransito(placa, asignada, tiempoDesplazamiento, permanencia, segundosBusqueda));
-            }
-        }
 
-        // 3. Actualiza vehículos en tránsito y confirma ocupación al llegar a la celda
-        it = enTransito.iterator();
-        while (it.hasNext()) {
-            VehiculoEnTransito v = it.next();
-            if (v.celdaAsignada.getEstado() != EstadoCelda.RESERVADA) {
-                it.remove();
+            if (asignada == null) {
+                parqueadero.registrarRechazo(); // parqueadero lleno
                 continue;
             }
-            if (v.segundosRestantesHastaLlegar <= 1) {
-                // Pequeña probabilidad de error de lectura/discrepancia (ej. 5%)
-                boolean errorDeteccion = random.nextInt(100) < 5;
-                parqueadero.confirmarOcupacion(
-                        v.celdaAsignada,
-                        v.placa,
-                        v.permanenciaObjetivoSeg,
-                        v.segundosBusquedaEstimados,
-                        errorDeteccion
-                );
-                it.remove();
-            } else {
-                // Crea un nuevo objeto con 1 segundo menos de trayecto
-                enTransito.set(enTransito.indexOf(v), new VehiculoEnTransito(
-                        v.placa,
-                        v.celdaAsignada,
-                        v.segundosRestantesHastaLlegar - 1,
-                        v.permanenciaObjetivoSeg,
-                        v.segundosBusquedaEstimados
-                ));
+
+            // El tiempo de búsqueda/trayecto depende de la congestión de la zona asignada,
+            // y algunos conductores se demoran (pueden perder la reserva).
+            double ocupacionZona = parqueadero.getOcupacionZona(asignada.getZona());
+            int trayecto = 2 + random.nextInt(3) + (int) Math.round(ocupacionZona * 5);
+            if (random.nextDouble() < PROB_CONDUCTOR_DEMORADO) {
+                trayecto += 8 + random.nextInt(9);
             }
+
+            int permanencia = 30 + random.nextInt(61); // 30 a 90 s simulados
+
+            // Pequeña probabilidad de que el conductor termine en una celda distinta a la asignada
+            String placaLlegada = random.nextDouble() < PROB_CELDA_EQUIVOCADA ? generarPlaca() : placa;
+
+            enTransito.add(new VehiculoEnTransito(placa, placaLlegada, asignada, trayecto, permanencia));
         }
     }
 }
