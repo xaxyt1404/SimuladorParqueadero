@@ -20,6 +20,12 @@ public class EntornoParqueo {
     private static final double PROB_CELDA_EQUIVOCADA = 0.04;
     private static final double PROB_ERROR_LECTURA = 0.03;
 
+    // ---- Preferencia del usuario (selección manual de celda) ----
+    /** Fracción de conductores que escoge su propia celda en pantalla (el resto deja que el sistema decida). */
+    public static final double PROB_CONDUCTOR_ELIGE_DEFAULT = 0.30;
+    /** Entre quienes eligen, fracción que prefiere la primera zona (la más cercana a la entrada). */
+    private static final double PROB_PREFIERE_PRIMERA_ZONA = 0.60;
+
     private static class VehiculoEnTransito {
         final String placaReserva;
         final String placaLlegada;
@@ -43,26 +49,34 @@ public class EntornoParqueo {
     private final ControladorParqueo controlador;
     private final Random random;
     private final List<VehiculoEnTransito> enTransito;
+    private final List<String> zonas;
     private final String zonaConCamaraInestable;
+    private final double probConductorElige;
     private int contadorPlacas;
     private int segundoActual;
 
     public EntornoParqueo(Parqueadero parqueadero, ControladorParqueo controlador) {
-        this(parqueadero, controlador, System.nanoTime());
+        this(parqueadero, controlador, System.nanoTime(), PROB_CONDUCTOR_ELIGE_DEFAULT);
     }
 
     public EntornoParqueo(Parqueadero parqueadero, ControladorParqueo controlador, long semilla) {
+        this(parqueadero, controlador, semilla, PROB_CONDUCTOR_ELIGE_DEFAULT);
+    }
+
+    public EntornoParqueo(Parqueadero parqueadero, ControladorParqueo controlador, long semilla, double probConductorElige) {
         this.parqueadero = parqueadero;
         this.controlador = controlador;
         this.random = new Random(semilla);
         this.enTransito = new ArrayList<>();
         this.contadorPlacas = 100;
         this.segundoActual = 0;
+        this.probConductorElige = Math.max(0.0, Math.min(1.0, probConductorElige));
+        this.zonas = new ArrayList<>(parqueadero.getCamarasPorSector().keySet());
 
         // La perturbación de cámara se aplica a la segunda zona (o a la primera si solo hay una)
         String elegida = null;
         int i = 0;
-        for (String zona : parqueadero.getCamarasPorSector().keySet()) {
+        for (String zona : zonas) {
             if (elegida == null || i == 1) {
                 elegida = zona;
             }
@@ -94,6 +108,10 @@ public class EntornoParqueo {
         return segundoActual;
     }
 
+    public double getProbConductorElige() {
+        return probConductorElige;
+    }
+
     /** Muestreo de Poisson (algoritmo de Knuth): número de llegadas en 1 segundo. */
     private int muestrearPoisson(double lambda) {
         double limite = Math.exp(-lambda);
@@ -116,6 +134,40 @@ public class EntornoParqueo {
     private boolean reservaVigente(VehiculoEnTransito v) {
         return v.celdaAsignada.getEstado() == EstadoCelda.RESERVADA
                 && v.placaReserva.equalsIgnoreCase(v.celdaAsignada.getPlacaAsignada());
+    }
+
+    /** Zona que prefiere un conductor que elige: sesgo hacia la primera zona (cercana a la entrada). */
+    private String elegirZonaPreferida() {
+        if (random.nextDouble() < PROB_PREFIERE_PRIMERA_ZONA) {
+            return zonas.get(0);
+        }
+        return zonas.get(random.nextInt(zonas.size()));
+    }
+
+    /**
+     * Decide cómo obtiene celda el conductor:
+     *  - Con probabilidad probConductorElige escoge una celda libre de su zona preferida.
+     *    Si esa zona está llena, el sistema lo redirige automáticamente.
+     *  - Si no, deja que el sistema asigne (FIJA o DINAMICA).
+     */
+    private Celda obtenerCelda(String placa) {
+        boolean quisoElegir = random.nextDouble() < probConductorElige;
+
+        if (quisoElegir) {
+            List<Celda> libresZona = parqueadero.getCeldasLibresDeZona(elegirZonaPreferida());
+            if (!libresZona.isEmpty()) {
+                Celda elegida = libresZona.get(random.nextInt(libresZona.size()));
+                if (parqueadero.reservarCeldaElegida(elegida, placa)) {
+                    return elegida;
+                }
+            }
+        }
+
+        Celda asignada = parqueadero.asignarCelda(placa, controlador.isAsignacionDinamicaActiva());
+        if (quisoElegir && asignada != null) {
+            parqueadero.registrarRedireccion();
+        }
+        return asignada;
     }
 
     public void actualizarUnSegundo() {
@@ -155,7 +207,7 @@ public class EntornoParqueo {
         for (int i = 0; i < llegadas; i++) {
             parqueadero.registrarLlegada();
             String placa = generarPlaca();
-            Celda asignada = parqueadero.asignarCelda(placa, controlador.isAsignacionDinamicaActiva());
+            Celda asignada = obtenerCelda(placa);
 
             if (asignada == null) {
                 parqueadero.registrarRechazo(); // parqueadero lleno

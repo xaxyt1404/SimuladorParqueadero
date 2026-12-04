@@ -20,6 +20,8 @@ public class Parqueadero {
     private int discrepanciasAcumuladas;
     private int discrepanciasNoDetectadasAcumuladas;
     private int rechazadosAcumulados;
+    private int eleccionesManualesAcumuladas;
+    private int redirigidosAcumulados;
     private long sumaSegundosBusqueda;
     private int conteoBusquedas;
 
@@ -37,6 +39,7 @@ public class Parqueadero {
         }
     }
 
+    /** Asignación automática: el sistema decide la celda (fija o dinámica). */
     public Celda asignarCelda(String placa, boolean asignacionDinamica) {
         if (placa == null || placa.isBlank()) {
             return null;
@@ -66,6 +69,36 @@ public class Parqueadero {
         elegida.reservar(placa);
         reservasCreadasAcumuladas++;
         return elegida;
+    }
+
+    /** Celdas libres de una zona (para que el conductor pueda escoger una). */
+    public List<Celda> getCeldasLibresDeZona(String zona) {
+        List<Celda> libres = new ArrayList<>();
+        for (Celda c : celdas) {
+            if (c.getZona().equals(zona) && c.estaLibre()) {
+                libres.add(c);
+            }
+        }
+        return libres;
+    }
+
+    /**
+     * Selección manual: el conductor escoge su propia celda en pantalla.
+     * Devuelve false si la celda ya no está libre (el sistema debe asignar otra).
+     */
+    public boolean reservarCeldaElegida(Celda celda, String placa) {
+        if (celda == null || placa == null || placa.isBlank() || !celda.estaLibre()) {
+            return false;
+        }
+        celda.reservar(placa);
+        reservasCreadasAcumuladas++;
+        eleccionesManualesAcumuladas++;
+        return true;
+    }
+
+    /** El conductor quiso elegir, pero su zona estaba llena y el sistema le asignó otra celda. */
+    public void registrarRedireccion() {
+        redirigidosAcumulados++;
     }
 
     public void registrarLlegada() {
@@ -204,6 +237,18 @@ public class Parqueadero {
     public int tomarRechazados() {
         int v = rechazadosAcumulados;
         rechazadosAcumulados = 0;
+        return v;
+    }
+
+    public int tomarEleccionesManuales() {
+        int v = eleccionesManualesAcumuladas;
+        eleccionesManualesAcumuladas = 0;
+        return v;
+    }
+
+    public int tomarRedirigidos() {
+        int v = redirigidosAcumulados;
+        redirigidosAcumulados = 0;
         return v;
     }
 

@@ -21,6 +21,8 @@ public class SensorParqueo {
         int discrepancias = parqueadero.tomarDiscrepancias();
         int discrepanciasNoDetectadas = parqueadero.tomarDiscrepanciasNoDetectadas();
         int rechazados = parqueadero.tomarRechazados();
+        int eleccionesManuales = parqueadero.tomarEleccionesManuales();
+        int redirigidos = parqueadero.tomarRedirigidos();
 
         double porcentajeOcupacion = parqueadero.getPorcentajeOcupacionTotal();
         double tiempoPromedioBusqueda = parqueadero.tomarTiempoPromedioBusquedaSeg();
@@ -38,6 +40,8 @@ public class SensorParqueo {
                 discrepancias,
                 discrepanciasNoDetectadas,
                 rechazados,
+                eleccionesManuales,
+                redirigidos,
                 porcentajeOcupacion,
                 tiempoPromedioBusqueda,
                 segundosObservacion
